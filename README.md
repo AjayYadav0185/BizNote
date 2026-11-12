@@ -335,3 +335,56 @@ beacon.
 - `ios/Runner/Info.plist` — Bluetooth usage descriptions (iOS can only
   advertise while the app is in the foreground).
 
+## Running without re-opening the app (TS07 auto-start survival)
+
+The tracker is meant to run without the user ever opening the app: the
+persistent foreground service has `autoStart: true` + `autoStartOnBoot: true`,
+and `BootPowerReceiver` (`android/app/src/main/kotlin/.../BootPowerReceiver.kt`)
+re-starts it on `BOOT_COMPLETED`, `QUICKBOOT_POWERON`, `ACTION_POWER_CONNECTED`
+(car ignition) and `MY_PACKAGE_REPLACED`.
+
+On aggressive OEM ROMs — the aftermarket TS07/TS7 head units especially, but
+also MIUI/EMUI/ColorOS phones — that is **not enough**: the ROM freezes or
+kills the service at ignition-off / Doze unless the app is *also*
+
+1. **exempt from battery optimization** (so Doze does not freeze the process),
+   and
+2. on the OEM **auto-start / startup** whitelist (so `BOOT_COMPLETED` and
+   `ACTION_POWER_CONNECTED` are actually delivered to a never-opened app).
+
+Neither is granted by the normal location-permission flow, so `main.dart`'s
+`_ensureBackgroundUnrestricted` prompts for both, once, right after the location
+permissions are sorted:
+
+- `lib/services/android_power_service.dart` — Dart wrapper over the
+  `com.biznote.notepad_app/power` MethodChannel. Fail-soft and Android-only;
+  every call returns a safe default off-Android or if the channel is missing.
+- `android/app/src/main/kotlin/.../MainActivity.kt` — hosts that channel:
+  `isIgnoringBatteryOptimizations` (query), `requestIgnoreBatteryOptimizations`
+  (the system Doze-exemption dialog) and `openAutoStartSettings` (best-effort
+  jump to the OEM auto-start page — there is no public API, so it tries the
+  known Xiaomi/Huawei/Oppo/Vivo/Letv/Samsung component names and falls back to
+  the app's own details screen).
+
+The battery-optimization prompt is **self-guarding**: it is shown only while
+`isIgnoringBatteryOptimizations` is `false`, so once the user accepts it never
+asks again. Auto-start state cannot be queried, so that page is offered in the
+same one-time step. The `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` permission is
+already declared in the manifest.
+
+### Hard limits (no software can beat these)
+
+- **Fully unpowered head unit.** If the TS07 cuts all power at ignition-off
+  (no standby, no clock), the CPU is off and *nothing* runs — no service, no
+  beacon. Parked tracking then needs a unit with standby power or a constant
+  `B+` wire, not the `ACC` line. Tracking while *driving* (ignition on) is
+  unaffected.
+- **First launch.** Android drops `BOOT_COMPLETED` / `ACTION_POWER_CONNECTED`
+  for a package that has never been launched since install
+  (`FLAG_EXCLUDE_STOPPED_PACKAGES`). The app must be opened **once** after
+  install; after that the receiver fires on its own.
+- **No internet on the unit.** This section only keeps the app *running*. A
+  unit with GPS but no SIM/Wi-Fi still cannot push fixes to Firebase without a
+  relay (nearby phone) or an offline store-and-flush queue — see the tracking
+  roadmap.
+
